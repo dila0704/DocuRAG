@@ -23,3 +23,6 @@ __pycache__/
 .claude/
 # filelock kilit dosyalari
 *.lock
+
+# Ajanin onaylanan mail taslaklari (kisisel calisma ciktisi, repoya girmez)
+data/processed/mail_taslaklari/

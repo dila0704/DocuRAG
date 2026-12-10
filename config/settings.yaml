@@ -32,3 +32,14 @@ vector_db:
   # pgvector icin: embedding boyutu (src/embedder.py modeli 384 uretir).
   # Baglanti adresi gizli oldugu icin burada degil, .env'de: DATABASE_URL
   embedding_dim: 384
+
+agent:
+  # Geciken fatura ajani (src/agent/, scripts/run_agent.py).
+  # Ajanin en fazla kac arac cagrisi yapabilecegi (dongu emniyeti).
+  max_adim: 8
+  # Faturada son odeme tarihi / "vade: N gun" yoksa kullanilan vade.
+  varsayilan_vade_gun: 30
+  # Taslaklarin hitap ettigi alici (mail GONDERILMEZ, sadece taslakta yazar).
+  alici: "Finans Ekibi <finans@example.com>"
+  # Onaylanan taslaklarin kaydedildigi klasor.
+  taslak_dizini: "./data/processed/mail_taslaklari"
