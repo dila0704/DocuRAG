@@ -106,11 +106,18 @@ Sistem küçük bir örneklemde değil, kasıtlı olarak büyütülmüş ve çe�
 - Çok-turlu (takip sorulu) arama, tarayıcı oturumuna özeldir.
 - Prompt injection savunması istatistiksel olarak doğrulanmıştır, kod tarafında matematiksel bir garanti değildir.
 - Yerel model karşılaştırmasında küçük model ilk kullanımda indirilir, bu birkaç dakika sürebilir.
+- İstek sınırı (rate limit) sayaçları bellekte tutulur: tek API kopyası için doğrudur, birden fazla kopyada Redis gibi ortak bir depo gerekir.
+- pgvector modunda BM25 için tüm parça metinleri API belleğinde tutulur (veritabanı değişmedikçe yeniden okunmaz); bu, on binlerce parçaya kadar uygundur, daha büyük ölçekte Postgres'in kendi tam metin araması gerekir.
+- Streamlit arayüzü şimdilik yalnızca FAISS deposunu okur; pgvector desteği REST API'dedir.
+- `/upload` istek içinde senkron çalışır (OCR + sınıflandırma birkaç saniye sürer); arka plan iş kuyruğu yoktur.
+- Ajanın bekleyen onayı bellekte tutulur (`InMemorySaver`): program kapanırsa yarım kalan çalışma kaybolur. Kalıcılık için LangGraph'ın Postgres checkpointer'ı eklenebilir.
+- Ajan vadeyi yalnızca "Son ödeme tarihi" ve "Vade: N gün" kalıplarından okur; farklı yazılmış bir vade ifadesi kaçarsa varsayılan 30 gün kullanılır ve bu, taslakta açıkça yazar.
 
 ## Proje Yapısı
 
 ```
 app/              # Streamlit arayüzü (views/, styles.py, components.py) + api.py: bağımsız FastAPI servisi
+scripts/          # FAISS → pgvector taşıma, Docker için model indirme, ajan (run_agent) ve MCP sunucusu
 config/           # Model ve vektör veritabanı ayarları
 data/
   raw_docs/       # Örnek belge görselleri
@@ -118,6 +125,7 @@ data/
 notebooks/        # Geliştirme sürecinde kullanılan test defterleri
 src/              # OCR, chunking, embedding, sınıflandırma, alan çıkarımı, hibrit arama,
                   #   sorgu genişletme, anomali tespiti, ilişki grafiği, kaynak gösterimli cevap
+  agent/          # Geciken fatura ajanı (LangGraph) ve MCP sunucusu
 tests/            # Sahte istemcilerle çalışan, ağ çağrısı yapmayan pytest paketi
 ```
 
@@ -145,13 +153,71 @@ python src/pipeline.py search "laptop talebi"
 
 Görsel vurgulama özelliği için (opsiyonel) sistemde ayrıca [Tesseract-OCR](https://github.com/tesseract-ocr/tesseract) + Türkçe dil paketi kurulu olmalı; kurulu değilse özellik sessizce devre dışı kalır.
 
+## Docker ile Çalıştırma (API + PostgreSQL/pgvector)
+
+```bash
+cp .env.example .env        # ANTHROPIC_API_KEY, DOCURAG_API_KEY, POSTGRES_PASSWORD doldurun
+docker compose up --build   # ilk derleme modelleri imaja indirir, birkaç dakika sürer
+```
+
+`http://localhost:8000/docs` adresinde **Authorize** düğmesine `DOCURAG_API_KEY` değerini girin, sonra:
+
+| Uç nokta | Ne yapar |
+|---|---|
+| `POST /upload` | Belge görselini (PNG/JPEG/WEBP/GIF, varsayılan en fazla 5 MB) doğrular ve işler: OCR → parçalama → sınıflandırma → embedding → pgvector |
+| `POST /ask` | `{"question": "..."}` → hibrit arama + her cümlesi kaynağa dayanan cevap, kaynak listesiyle |
+| `GET /health` | Servis ve veritabanı durumu (Docker sağlık kontrolü bunu kullanır) |
+
+```bash
+curl -H "X-API-Key: $DOCURAG_API_KEY" -F "file=@data/raw_docs/eval_fatura_kargo.png" http://localhost:8000/upload
+curl -H "X-API-Key: $DOCURAG_API_KEY" -H "Content-Type: application/json"      -d '{"question": "Kargo faturasının toplam tutarı nedir?"}' http://localhost:8000/ask
+```
+
+- **Vektör deposu ayardan seçilir:** `config/settings.yaml` → `vector_db.type: faiss | pgvector` (ya da `VECTOR_DB_TYPE`). Docker, pgvector kullanır. FAISS yolu aynen çalışmaya devam eder. Arama mantığı (BM25 + RRF, reranker, HyDE, grounding) iki depoda da aynı koddur. pgvector, FAISS index'inin arayüzünü taklit eden bir adaptörle bağlanır (`src/pg_store.py`).
+- **Mevcut FAISS verisini taşımak:** `docker compose run --rm -v ./data/processed:/seed api python scripts/migrate_faiss_to_pg.py --index-path /seed/faiss_index` (embedding yeniden hesaplanmaz).
+- **Hata kodları:** 401 anahtar yok/yanlış · 404 henüz belge yok · 413 dosya büyük · 415 desteklenmeyen tür · 422 geçersiz istek · 429 istek sınırı · 502 OCR/LLM servisi hatası · 503 veritabanına ulaşılamıyor.
+
+## Geciken Fatura Ajanı (LangGraph)
+
+Vadesi geçmiş faturaları bulan ve finans ekibine ödeme hatırlatması **taslağı** hazırlayan bir ajan. **E-posta göndermez**: kodda gönderme fonksiyonu yoktur, onaylanan taslak yalnızca dosyaya yazılır.
+
+```bash
+python scripts/run_agent.py                              # varsayılan soru, bugünün tarihi
+python scripts/run_agent.py --bugun 2026-12-10 -v        # sabit kontrol tarihi + loglar
+```
+
+```
+planla (LLM) ─▶ belge_ara / tarih_kontrol ─▶ planla ... ─▶ mail_taslagi ─▶ ⏸ onay (o / r / d)
+```
+
+- **Araçlar** (`src/agent/tools.py`):
+  - `belge_ara`: mevcut hibrit aramayı (`search_documents`) sarar, sonuçları belge bazında döndürür.
+  - `tarih_kontrol`: vadeyi **kodla** hesaplar (`src/agent/dates.py`), LLM tarih karşılaştırması yapmaz. Vadenin kaynağı sırasıyla: metindeki son ödeme tarihi, metindeki "vade: N gün" ifadesi, ikisi de yoksa varsayılan 30 gün (`config/settings.yaml` → `agent.varsayilan_vade_gun`). Okunamayan tarih "belirsiz" sayılır, tahmin edilmez.
+  - `mail_taslagi`: tutar, tarih ve gecikme günlerini kod yazar; LLM yalnızca rakam içermeyen kısa bir giriş paragrafı yazar. Paragrafta rakam çıkarsa hazır şablona dönülür. Taslağa yalnızca kodun "gecikmiş" dediği faturalar girer.
+- **Planlayıcı:** Sıradaki aracı mevcut `llm_factory` üzerinden yapılandırılmış JSON ile seçer; sağlayıcıdan bağımsızdır.
+- **Adım sınırı:** En fazla 8 araç çağrısı yapılır (`agent.max_adim`); LangGraph `recursion_limit` ikinci emniyettir.
+- **Kullanıcı onayı:** LangGraph `interrupt()` ile taslak hazır olunca durur. Onayla, reddet ya da not yazarak düzelt seçenekleri vardır.
+- **Kapsam:** Faturalarda ödeme bilgisi olmadığı için "geciken", "vadesi geçmiş" anlamındadır. Faturalarda alıcı şirketin kendisi olduğu için mail iç finans ekibine yazılır.
+
+### MCP sunucusu
+
+`belge_ara`, MCP (Model Context Protocol) sunucusu olarak da açılır; Claude Desktop / Claude Code gibi istemciler belgelerde arama yapabilir:
+
+```bash
+python scripts/mcp_server.py      # stdio
+```
+
+```json
+{ "mcpServers": { "docurag": { "command": "<repo>/venv/Scripts/python.exe", "args": ["<repo>/scripts/mcp_server.py"] } } }
+```
+
 ## Testler
 
 ```bash
 pip install -r requirements-dev.txt
 pytest --cov=src --cov-report=term-missing
-ruff check src app
+ruff check src app scripts
 mypy src --config-file mypy.ini
 ```
 
-252 test, %90 kod kapsamı — hiçbiri gerçek API/ağ çağrısı yapmaz, hepsi sahte istemcilerle çalışır.
+399 test, %93 kod kapsamı — hiçbiri gerçek LLM/ağ çağrısı yapmaz, hepsi sahte istemcilerle çalışır. pgvector testleri (12) gerçek bir PostgreSQL ister: `TEST_DATABASE_URL` tanımlı değilse atlanır, CI'da bir Postgres servis konteyneriyle her zaman çalışır.

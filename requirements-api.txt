@@ -1,0 +1,41 @@
+# Docker imajindaki API'nin (app/api.py) calismasi icin GEREKEN paketler.
+# requirements.txt (158 paket) jupyter/streamlit gibi gelistirme araclarini da
+# icerir; imaji kucuk tutmak icin burada sadece servis bagimliliklari var.
+# Surumler requirements.txt ile ayni tutulur.
+#
+# torch burada YOK: Dockerfile onu CPU'ya ozel indeksten (CUDA'siz, ~2 GB
+# daha kucuk) ayrica kurar.
+
+# Web katmani
+fastapi==0.141.1
+starlette==1.6.0
+uvicorn==0.52.4
+python-multipart==0.0.32
+pydantic==2.13.4
+slowapi==0.1.10
+prometheus_client==0.26.0
+
+# LLM / OCR istemcileri
+anthropic==0.121.0
+openai==3.0.0
+
+# Embedding, arama, reranker
+sentence-transformers==5.7.0
+transformers==5.15.0
+tokenizers==0.22.2
+safetensors==0.8.0
+faiss-cpu==1.15.0
+numpy==2.5.2
+rank-bm25==0.2.2
+tiktoken==0.13.0
+
+# PostgreSQL + pgvector
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+pgvector==0.5.1
+
+# Yardimcilar
+pillow==12.3.0
+PyYAML==6.0.3
+python-dotenv==1.2.2
+filelock==3.32.3

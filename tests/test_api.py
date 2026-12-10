@@ -1,6 +1,7 @@
 import io
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import api
 import pipeline
@@ -9,9 +10,16 @@ import vector_store
 client = TestClient(api.app)
 
 
+def _png_bytes() -> bytes:
+    """Yukleme dogrulamasindan (upload_guard) gecen gercek, kucuk bir PNG."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def test_ingest_document_endpoint_calls_pipeline(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "UPLOAD_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "ingest_document", lambda image_path: {
+    monkeypatch.setattr(pipeline, "ingest_document", lambda image_path, **kwargs: {
         "source_doc": "test.png",
         "num_chunks": 3,
         "classification": {"siniflar": ["fatura"], "guven": 0.9, "etiketler": ["ornek"], "human_review": False},
@@ -20,7 +28,7 @@ def test_ingest_document_endpoint_calls_pipeline(monkeypatch, tmp_path):
 
     response = client.post(
         "/documents",
-        files={"image": ("test.png", io.BytesIO(b"fake-image-bytes"), "image/png")},
+        files={"image": ("test.png", io.BytesIO(_png_bytes()), "image/png")},
     )
 
     assert response.status_code == 200
@@ -34,20 +42,20 @@ def test_ingest_document_endpoint_calls_pipeline(monkeypatch, tmp_path):
 def test_ingest_document_endpoint_returns_422_on_pipeline_error(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "UPLOAD_DIR", tmp_path)
 
-    def _raise(image_path):
+    def _raise(image_path, **kwargs):
         raise ValueError("OCR sonucu bos")
 
     monkeypatch.setattr(pipeline, "ingest_document", _raise)
 
     response = client.post(
         "/documents",
-        files={"image": ("bad.png", io.BytesIO(b"x"), "image/png")},
+        files={"image": ("bad.png", io.BytesIO(_png_bytes()), "image/png")},
     )
     assert response.status_code == 422
 
 
 def test_search_endpoint_calls_pipeline(monkeypatch):
-    monkeypatch.setattr(pipeline, "search_documents", lambda query, top_k=5, use_hybrid=True, use_reranker=False, expand_query=False: [
+    monkeypatch.setattr(pipeline, "search_documents", lambda query, top_k=5, use_hybrid=True, use_reranker=False, expand_query=False, **kwargs: [
         {"score": 0.87, "text": "laptop talebi", "source_doc": "a.png", "siniflar": ["talep formu"], "guven": 0.9, "etiketler": [], "human_review": False},
     ])
 
@@ -61,7 +69,7 @@ def test_search_endpoint_calls_pipeline(monkeypatch):
 
 
 def test_search_endpoint_returns_404_when_no_index(monkeypatch):
-    def _raise(query, top_k=5, use_hybrid=True, use_reranker=False, expand_query=False):
+    def _raise(query, top_k=5, use_hybrid=True, use_reranker=False, expand_query=False, **kwargs):
         raise FileNotFoundError()
 
     monkeypatch.setattr(pipeline, "search_documents", _raise)

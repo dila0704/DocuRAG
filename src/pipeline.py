@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 import classifier
+import doc_store
 import embedder
 import field_extractor
 import ocr
@@ -37,6 +38,7 @@ def ingest_document(
     image_path: str,
     index_path: str | None = None,
     on_step: Callable[[str, dict], None] | None = None,
+    store: doc_store.DocumentStore | None = None,
 ) -> dict:
     """Bir belge gorselini uctan uca isler.
 
@@ -55,11 +57,14 @@ def ingest_document(
             st.status() ile canli ilerleme gostermesi icin eklendi (bkz.
             app/views/upload.py) -- varsayilan None ise davranis TAMAMEN
             eskisiyle aynidir (geriye donuk uyumlu).
+        store: verilirse (bkz. doc_store.get_document_store()) chunk'lar bu
+            depoya yazilir (orn. PostgreSQL + pgvector). None ise (varsayilan)
+            onceki davranis: index_path'teki FAISS dosyalari.
 
     Returns:
         {"source_doc": str, "num_chunks": int, "classification": dict, "fields": dict}
     """
-    index_path = index_path or vector_store.load_index_path()
+    store = store or doc_store.FaissDocumentStore(index_path)
     source_doc = os.path.basename(image_path)
 
     logger.info("ingest_document basladi: %s", source_doc)
@@ -95,15 +100,11 @@ def ingest_document(
     if on_step:
         on_step("embedding", {"chunk_count": len(embedded_chunks)})
 
-    if os.path.exists(index_path + ".faiss"):
-        index, metadata = vector_store.load_index(index_path)
-        index, metadata = vector_store.add_chunks(index, metadata, embedded_chunks)
-    else:
-        index, metadata = vector_store.build_index(embedded_chunks)
-
-    vector_store.save_index(index, metadata, index_path)
+    total_chunks = store.add_document(
+        source_doc, embedded_chunks, {"classification": classification, "fields": fields, "ingested_at": now_iso},
+    )
     if on_step:
-        on_step("indexing", {"total_chunks": len(metadata)})
+        on_step("indexing", {"total_chunks": total_chunks})
 
     logger.info(
         "ingest_document tamamlandi: %s (%d chunk, siniflar=%s, human_review=%s, alanlar=%s)",
@@ -121,6 +122,7 @@ def search_documents(
     use_reranker: bool = False,
     expand_query: bool = False,
     metadata_filter=None,
+    store: doc_store.DocumentStore | None = None,
 ) -> list[dict]:
     """Dogal dil sorgusuyla FAISS index'inde semantik arama yapar.
 
@@ -151,6 +153,9 @@ def search_documents(
             build_date_range_filter(), ya da basit bir lambda), SADECE bu
             fonksiyonun True dondugu chunk'lar sonuca girer. Hem hybrid hem
             dense-only yolda desteklenir.
+        store: verilirse (index, metadata) bu depodan okunur (orn. pgvector);
+            arama mantigi (hybrid_search/BM25/RRF/rerank) AYNEN calisir.
+            None ise onceki davranis: index_path'teki FAISS dosyalari.
 
     Returns:
         use_hybrid=True: retrieval.hybrid_search() ciktisi (score alani RRF
@@ -158,8 +163,10 @@ def search_documents(
         use_hybrid=False: vector_store.search() ciktisi (score alani cosine
         benzerligidir): [{"score": float, **chunk_metadata}, ...]
     """
-    index_path = index_path or vector_store.load_index_path()
-    index, metadata = vector_store.load_index(index_path)
+    store = store or doc_store.FaissDocumentStore(index_path)
+    index, metadata = store.load()
+    if bm25_index is None:
+        bm25_index = store.bm25_index()
 
     # NOT: expand_query=True olsa bile BM25/rerank/loglama icin hala
     # ORIJINAL `query` kullanilir -- sadece EMBED EDILEN metin genisletilir
