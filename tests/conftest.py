@@ -59,3 +59,24 @@ def _isolate_usage_log(tmp_path, monkeypatch):
     import llm_factory
 
     monkeypatch.setattr(llm_factory, "DEFAULT_USAGE_LOG_PATH", tmp_path / "usage_log.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def _reset_api_rate_limits():
+    """app/api.py'deki slowapi sayaclari process boyunca bellekte yasar;
+    bir testin istekleri digerinin 429 almasina yol acmasin diye her testten
+    once sifirlanir (api modulu henuz import edilmediyse hicbir sey yapmaz)."""
+    api_module = sys.modules.get("api")
+    if api_module is not None:
+        api_module.limiter.reset()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_api_env(monkeypatch):
+    """src/ocr.py import aninda load_dotenv() cagiriyor; gelistiricinin gercek
+    .env dosyasindaki ayarlar (orn. DOCURAG_API_KEY, VECTOR_DB_TYPE) testlere
+    sizmasin. Bunlara ihtiyac duyan testler kendi degerlerini monkeypatch.setenv ile verir."""
+    for name in ("DOCURAG_API_KEY", "VECTOR_DB_TYPE", "DATABASE_URL", "MAX_UPLOAD_MB",
+                 "RATE_LIMIT_ASK", "RATE_LIMIT_UPLOAD"):
+        monkeypatch.delenv(name, raising=False)

@@ -106,11 +106,16 @@ Sistem küçük bir örneklemde değil, kasıtlı olarak büyütülmüş ve çe�
 - Çok-turlu (takip sorulu) arama, tarayıcı oturumuna özeldir.
 - Prompt injection savunması istatistiksel olarak doğrulanmıştır, kod tarafında matematiksel bir garanti değildir.
 - Yerel model karşılaştırmasında küçük model ilk kullanımda indirilir, bu birkaç dakika sürebilir.
+- İstek sınırı (rate limit) sayaçları bellekte tutulur: tek API kopyası için doğrudur, birden fazla kopyada Redis gibi ortak bir depo gerekir.
+- pgvector modunda BM25 için tüm parça metinleri API belleğinde tutulur (veritabanı değişmedikçe yeniden okunmaz); bu, on binlerce parçaya kadar uygundur, daha büyük ölçekte Postgres'in kendi tam metin araması gerekir.
+- Streamlit arayüzü şimdilik yalnızca FAISS deposunu okur; pgvector desteği REST API'dedir.
+- `/upload` istek içinde senkron çalışır (OCR + sınıflandırma birkaç saniye sürer); arka plan iş kuyruğu yoktur.
 
 ## Proje Yapısı
 
 ```
 app/              # Streamlit arayüzü (views/, styles.py, components.py) + api.py: bağımsız FastAPI servisi
+scripts/          # FAISS → pgvector taşıma, Docker için model indirme
 config/           # Model ve vektör veritabanı ayarları
 data/
   raw_docs/       # Örnek belge görselleri
@@ -145,13 +150,37 @@ python src/pipeline.py search "laptop talebi"
 
 Görsel vurgulama özelliği için (opsiyonel) sistemde ayrıca [Tesseract-OCR](https://github.com/tesseract-ocr/tesseract) + Türkçe dil paketi kurulu olmalı; kurulu değilse özellik sessizce devre dışı kalır.
 
+## Docker ile Çalıştırma (API + PostgreSQL/pgvector)
+
+```bash
+cp .env.example .env        # ANTHROPIC_API_KEY, DOCURAG_API_KEY, POSTGRES_PASSWORD doldurun
+docker compose up --build   # ilk derleme modelleri imaja indirir, birkaç dakika sürer
+```
+
+`http://localhost:8000/docs` adresinde **Authorize** düğmesine `DOCURAG_API_KEY` değerini girin, sonra:
+
+| Uç nokta | Ne yapar |
+|---|---|
+| `POST /upload` | Belge görselini (PNG/JPEG/WEBP/GIF, varsayılan en fazla 5 MB) doğrular ve işler: OCR → parçalama → sınıflandırma → embedding → pgvector |
+| `POST /ask` | `{"question": "..."}` → hibrit arama + her cümlesi kaynağa dayanan cevap, kaynak listesiyle |
+| `GET /health` | Servis ve veritabanı durumu (Docker sağlık kontrolü bunu kullanır) |
+
+```bash
+curl -H "X-API-Key: $DOCURAG_API_KEY" -F "file=@data/raw_docs/eval_fatura_kargo.png" http://localhost:8000/upload
+curl -H "X-API-Key: $DOCURAG_API_KEY" -H "Content-Type: application/json"      -d '{"question": "Kargo faturasının toplam tutarı nedir?"}' http://localhost:8000/ask
+```
+
+- **Vektör deposu ayardan seçilir:** `config/settings.yaml` → `vector_db.type: faiss | pgvector` (ya da `VECTOR_DB_TYPE`). Docker, pgvector kullanır. FAISS yolu aynen çalışmaya devam eder. Arama mantığı (BM25 + RRF, reranker, HyDE, grounding) iki depoda da aynı koddur. pgvector, FAISS index'inin arayüzünü taklit eden bir adaptörle bağlanır (`src/pg_store.py`).
+- **Mevcut FAISS verisini taşımak:** `docker compose run --rm -v ./data/processed:/seed api python scripts/migrate_faiss_to_pg.py --index-path /seed/faiss_index` (embedding yeniden hesaplanmaz).
+- **Hata kodları:** 401 anahtar yok/yanlış · 404 henüz belge yok · 413 dosya büyük · 415 desteklenmeyen tür · 422 geçersiz istek · 429 istek sınırı · 502 OCR/LLM servisi hatası · 503 veritabanına ulaşılamıyor.
+
 ## Testler
 
 ```bash
 pip install -r requirements-dev.txt
 pytest --cov=src --cov-report=term-missing
-ruff check src app
+ruff check src app scripts
 mypy src --config-file mypy.ini
 ```
 
-252 test, %90 kod kapsamı — hiçbiri gerçek API/ağ çağrısı yapmaz, hepsi sahte istemcilerle çalışır.
+324 test, %91 kod kapsamı — hiçbiri gerçek LLM/ağ çağrısı yapmaz, hepsi sahte istemcilerle çalışır. pgvector testleri (12) gerçek bir PostgreSQL ister: `TEST_DATABASE_URL` tanımlı değilse atlanır, CI'da bir Postgres servis konteyneriyle her zaman çalışır.

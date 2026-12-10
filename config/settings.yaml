@@ -24,5 +24,11 @@ llm_settings:
     model_name: "meta-llama/Meta-Llama-3-8B-Instruct"
 
 vector_db:
+  # type: "faiss" | "pgvector" -- VECTOR_DB_TYPE ortam degiskeni bunu ezer
+  # (docker-compose.yml "pgvector" yapar). Bkz. src/doc_store.py.
   type: "faiss"
+  # faiss icin: index dosyalarinin uzantisiz yolu
   path: "./data/processed/faiss_index"
+  # pgvector icin: embedding boyutu (src/embedder.py modeli 384 uretir).
+  # Baglanti adresi gizli oldugu icin burada degil, .env'de: DATABASE_URL
+  embedding_dim: 384

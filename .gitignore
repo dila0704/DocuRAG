@@ -21,3 +21,5 @@ __pycache__/
 
 # Editor / araç yerel ayarları
 .claude/
+# filelock kilit dosyalari
+*.lock

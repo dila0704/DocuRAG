@@ -1,0 +1,45 @@
+# DocuRAG: API + PostgreSQL/pgvector
+#
+#   cp .env.example .env      # anahtarlari doldurun
+#   docker compose up --build
+#   -> http://localhost:8000/docs
+#
+# Veriler "pgdata" ve "uploads" adli Docker volume'larinda kalicidir
+# (docker compose down verileri SILMEZ; "down -v" siler).
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: docurag
+      POSTGRES_USER: docurag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env dosyasinda POSTGRES_PASSWORD tanimlayin}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docurag -d docurag"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    # Veritabani portu bilerek disari ACILMAZ: sadece api servisi (ic agdan) erisir.
+
+  api:
+    build: .
+    image: docurag-api:latest
+    env_file: .env
+    environment:
+      VECTOR_DB_TYPE: pgvector
+      DATABASE_URL: postgresql://docurag:${POSTGRES_PASSWORD}@db:5432/docurag
+      DOCURAG_API_KEY: ${DOCURAG_API_KEY:?.env dosyasinda DOCURAG_API_KEY tanimlayin}
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/data/raw_docs/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:

@@ -1,0 +1,23 @@
+# Docker'a gonderilen "build context"i kucuk ve gizli bilgiden arinmis tut.
+.git
+.github
+.env
+.env.*
+!.env.example
+venv/
+env/
+**/__pycache__
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.claude/
+.vscode/
+.streamlit/
+data/
+notebooks/
+tests/
+docs/
+*.pdf
+*.ipynb
